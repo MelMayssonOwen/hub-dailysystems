@@ -54,9 +54,22 @@ jobs:
           cd "$RUNNER_TEMP/ttp-pages"
           node "$GITHUB_WORKSPACE/.github/ttp-pull/pull.mjs"
           rm -rf .github
-      - uses: actions/upload-pages-artifact@v4
+      - name: Pack Pages artifact with its public marker
+        shell: bash
+        run: |
+          site="$RUNNER_TEMP/ttp-pages"
+          artifact="$RUNNER_TEMP/artifact.tar"
+          test -f "$site/.nojekyll"
+          test ! -s "$site/.nojekyll"
+          test -z "$(find "$site" -type l -print -quit)"
+          tar --directory="$site" --exclude='.[^/]*' --create --file="$artifact" .
+          tar --directory="$site" --append --file="$artifact" .nojekyll
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ runner.temp }}/ttp-pages
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
   deploy:
     needs: build
     if: >-
