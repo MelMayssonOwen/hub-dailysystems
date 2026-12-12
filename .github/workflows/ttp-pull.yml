@@ -2,35 +2,72 @@ name: Pull TimeToPost articles
 on:
   schedule:
     - cron: '17 * * * *'
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the artifact if Pages uses GitHub Actions
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: ttp-pull
   cancel-in-progress: false
 jobs:
-  pull:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      build_type: ${{ steps.pages.outputs.build_type }}
     steps:
+      - name: Detect Pages build type
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')"
+          case "$build_type" in
+            legacy|workflow) echo "build_type=$build_type" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported GitHub Pages build type." >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Fetch new posts
+      - name: Render Pages artifact
         env:
           TTP_PUBLIC_TOKEN: ${{ secrets.TTP_PUBLIC_TOKEN }}
           SITE_NAME: ${{ vars.SITE_NAME }}
           TEMPLATE: ${{ vars.TTP_TEMPLATE }}
-        run: node .github/ttp-pull/pull.mjs
-      - name: Commit
+          TTP_PAGES_ARTIFACT: '1'
+        shell: bash
         run: |
-          if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "ttp-pull"
-            git config user.email "ttp-pull@users.noreply.github.com"
-            git add -A
-            git commit -m "Add new articles from TimeToPost"
-            git push
-          else
-            echo "Nothing new."
-          fi
+          mkdir -p "$RUNNER_TEMP/ttp-pages"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/ttp-pages"
+          cd "$RUNNER_TEMP/ttp-pages"
+          node "$GITHUB_WORKSPACE/.github/ttp-pull/pull.mjs"
+          rm -rf .github
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/ttp-pages
+  deploy:
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.build.outputs.build_type == 'workflow' &&
+      (github.event_name == 'schedule' || github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.deploy == true))
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/deploy-pages@v4

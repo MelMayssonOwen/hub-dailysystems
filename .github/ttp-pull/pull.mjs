@@ -4,7 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const ARTIFACT_MODE = process.env.TTP_PAGES_ARTIFACT === '1';
 const TOKEN = process.env.TTP_PUBLIC_TOKEN;
+if (ARTIFACT_MODE && !TOKEN?.trim()) throw new Error('TTP_PUBLIC_TOKEN is required to build the Pages artifact');
 if (!TOKEN) { console.log('TTP_PUBLIC_TOKEN not set; nothing to do.'); process.exit(0); }
 const API = (process.env.TTP_API || 'https://api.timetopost.co').replace(/\/$/, '');
 const ROOT = process.cwd();
@@ -36,7 +38,11 @@ function pickTemplate() {
 
 async function get(url) {
   const r = await fetch(url, { headers: { accept: 'application/json' } });
+  if (!r.ok && ARTIFACT_MODE) throw new Error(`Published feed request failed with HTTP ${r.status}`);
   if (!r.ok) throw new Error(`HTTP ${r.status} for ${url.replace(TOKEN, '<token>')}`);
+  if (ARTIFACT_MODE) {
+    return r.json().catch(() => { throw new Error('Published feed response is not valid JSON'); });
+  }
   return r.json();
 }
 
@@ -99,18 +105,24 @@ const SITE_NAME = process.env.SITE_NAME || (tpl.match(/property="og:site_name"\s
 const added = [];
 for (let offset = 0; ; offset += 50) {
   const list = await get(`${API}/api/autoseo/public/${TOKEN}/posts?limit=50&offset=${offset}`);
+  if (ARTIFACT_MODE && !Array.isArray(list?.posts)) throw new Error('Published feed response is missing a posts array');
   const posts = list.posts || [];
   for (const s of posts) {
     const slug = String(s.slug || '').toLowerCase();
     if (!/^[a-z0-9][a-z0-9-]{0,150}$/.test(slug)) continue;
     const dir = path.join(ROOT, slug);
     if (fs.existsSync(dir)) {
+      if (ARTIFACT_MODE) continue;
       // Backfill: re-render our own generated pages that are missing structured data.
       const f = path.join(dir, 'index.html');
       const cur = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
       if (!(/<p class="updated">Published /.test(cur) && !/application\/ld\+json/i.test(cur))) continue;
     }
-    const { post } = await get(`${API}/api/autoseo/public/${TOKEN}/posts/${encodeURIComponent(slug)}`);
+    const detail = await get(`${API}/api/autoseo/public/${TOKEN}/posts/${encodeURIComponent(slug)}`);
+    const { post } = ARTIFACT_MODE ? (detail ?? {}) : detail;
+    if (ARTIFACT_MODE && (typeof post?.bodyHtml !== 'string' || !post.bodyHtml.trim())) {
+      throw new Error('Published post response is missing bodyHtml');
+    }
     if (!post?.bodyHtml) continue;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'index.html'), render(tpl, { ...post, slug }));
@@ -119,4 +131,5 @@ for (let offset = 0; ; offset += 50) {
   }
   if (posts.length < 50) break;
 }
-console.log(added.length ? `Added: ${added.join(', ')}` : 'No new posts.');
+if (ARTIFACT_MODE) console.log(`Rendered ${added.length} new posts.`);
+else console.log(added.length ? `Added: ${added.join(', ')}` : 'No new posts.');
