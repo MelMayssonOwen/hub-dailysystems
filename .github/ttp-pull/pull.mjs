@@ -103,6 +103,7 @@ function addToSitemap(slug, date) {
 const tpl = pickTemplate();
 const SITE_NAME = process.env.SITE_NAME || (tpl.match(/property="og:site_name"\s+content="([^"]+)"/i) || [])[1] || domain;
 const added = [];
+const published = new Set();
 for (let offset = 0; ; offset += 50) {
   const list = await get(`${API}/api/autoseo/public/${TOKEN}/posts?limit=50&offset=${offset}`);
   if (ARTIFACT_MODE && !Array.isArray(list?.posts)) throw new Error('Published feed response is missing a posts array');
@@ -110,6 +111,7 @@ for (let offset = 0; ; offset += 50) {
   for (const s of posts) {
     const slug = String(s.slug || '').toLowerCase();
     if (!/^[a-z0-9][a-z0-9-]{0,150}$/.test(slug)) continue;
+    published.add(slug);
     const dir = path.join(ROOT, slug);
     if (fs.existsSync(dir)) {
       if (ARTIFACT_MODE) continue;
@@ -133,3 +135,34 @@ for (let offset = 0; ; offset += 50) {
 }
 if (ARTIFACT_MODE) console.log(`Rendered ${added.length} new posts.`);
 else console.log(added.length ? `Added: ${added.join(', ')}` : 'No new posts.');
+
+// Add navigation only to the disposable Pages homepage. Use the actual
+// rendered titles and dates, including articles already in the repository.
+function linkPublishedArticles() {
+  const file = path.join(ROOT, 'index.html');
+  if (!fs.existsSync(file)) return;
+  const home = fs.readFileSync(file, 'utf8');
+  if (home.includes('id="published-guides"')) return;
+  const items = [];
+  for (const slug of published) {
+    const page = path.join(ROOT, slug, 'index.html');
+    if (!fs.existsSync(page) || home.includes(`href="/${slug}/"`)) continue;
+    const html = fs.readFileSync(page, 'utf8');
+    const date = html.match(/<p class="updated">Published (\d{4}-\d{2}-\d{2})/i)?.[1];
+    // Title text is already entity-escaped. Never copy markup into a link.
+    const title = html.match(/<title>([^<>]+)<\/title>/i)?.[1].trim();
+    if (!date || !title || /<meta[^>]+noindex/i.test(html)) continue;
+    items.push({ date, slug, link: `<li><a href="/${slug}/">${title}</a></li>` });
+  }
+  if (!items.length) return;
+  items.sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
+  const list = rows => `<ul>\n${rows.map(row => row.link).join('\n')}\n</ul>`;
+  const older = items.length > 4
+    ? `<details><summary>More articles (${items.length - 4})</summary>${list(items.slice(4))}</details>`
+    : '';
+  const wrap = /<main[^>]*class="[^"]*\bwrap\b/i.test(home) ? '' : ' class="wrap"';
+  const section = `<section id="published-guides"${wrap}><h2>More from the archive</h2>\n${list(items.slice(0, 4))}\n${older}</section>\n`;
+  fs.writeFileSync(file, home.replace(/<\/main>/i, () => section + '</main>'));
+}
+
+if (ARTIFACT_MODE) linkPublishedArticles();
